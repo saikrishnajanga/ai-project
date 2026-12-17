@@ -1,5 +1,5 @@
 {
-  "name": "@daymark/server",
+  "name": "@prompt-pantry/server",
   "version": "1.0.0",
   "private": true,
   "type": "module",

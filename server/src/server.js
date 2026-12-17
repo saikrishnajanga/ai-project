@@ -12,7 +12,7 @@ if (!mongoUri) {
 try {
   await mongoose.connect(mongoUri);
   app.listen(port, () => {
-    console.log(`Daymark API listening on http://localhost:${port}`);
+    console.log(`Prompt Pantry API listening on http://localhost:${port}`);
   });
 } catch (error) {
   console.error("Could not connect to MongoDB:", error);

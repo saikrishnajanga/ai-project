@@ -22,18 +22,27 @@ async function request(path, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-export const tasksApi = {
-  list({ status = "all", q = "", signal } = {}) {
-    const params = new URLSearchParams({ status, q });
-    return request(`/tasks?${params}`, { signal });
+export const promptsApi = {
+  health() {
+    return request("/health");
   },
-  create(task) {
-    return request("/tasks", { method: "POST", body: JSON.stringify(task) });
+  list({ category = "all", q = "", favorites = false, signal } = {}) {
+    const params = new URLSearchParams({ category, q, favorites: String(favorites) });
+    return request(`/prompts?${params}`, { signal });
   },
-  update(id, task) {
-    return request(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify(task) });
+  create(prompt) {
+    return request("/prompts", { method: "POST", body: JSON.stringify(prompt) });
+  },
+  update(id, changes) {
+    return request(`/prompts/${id}`, { method: "PATCH", body: JSON.stringify(changes) });
   },
   remove(id) {
-    return request(`/tasks/${id}`, { method: "DELETE" });
+    return request(`/prompts/${id}`, { method: "DELETE" });
+  },
+  optimize(content, goal) {
+    return request("/prompts/optimize", {
+      method: "POST",
+      body: JSON.stringify({ content, goal })
+    });
   }
 };

@@ -1,92 +1,117 @@
 import React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { tasksApi } from "./api.js";
+import { promptsApi } from "./api.js";
 
-const filters = [
-  { value: "all", label: "Everything" },
-  { value: "todo", label: "To do" },
-  { value: "in-progress", label: "In progress" },
-  { value: "done", label: "Completed" }
-];
+const categories = ["Writing", "Coding", "Research", "Productivity", "Marketing", "Other"];
+const blankPrompt = { title: "", description: "", content: "", category: "Writing", tags: "" };
 
-const emptyForm = { title: "", description: "", priority: "medium", status: "todo", dueDate: "" };
-
-function formatDueDate(value) {
-  if (!value) return null;
-  const date = parseCalendarDate(value);
-  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(date);
+function toForm(prompt) {
+  return {
+    title: prompt.title,
+    description: prompt.description || "",
+    content: prompt.content,
+    category: prompt.category,
+    tags: (prompt.tags || []).join(", ")
+  };
 }
 
-function parseCalendarDate(value) {
-  const [year, month, day] = String(value).slice(0, 10).split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
-
-function isOverdue(value, status) {
-  if (!value || status === "done") return false;
-  const due = parseCalendarDate(value);
-  const today = new Date();
-  due.setHours(0, 0, 0, 0);
-  today.setHours(0, 0, 0, 0);
-  return due < today;
+function extractVariables(content) {
+  return [...new Set([...content.matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)].map((match) => match[1]))];
 }
 
 function App() {
-  const [tasks, setTasks] = useState([]);
-  const [filter, setFilter] = useState("all");
+  const [prompts, setPrompts] = useState([]);
   const [search, setSearch] = useState("");
-  const [form, setForm] = useState(emptyForm);
-  const [editingId, setEditingId] = useState(null);
+  const [category, setCategory] = useState("all");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
+  const [form, setForm] = useState(blankPrompt);
+  const [variables, setVariables] = useState({});
+  const [improvementGoal, setImprovementGoal] = useState("");
+  const [service, setService] = useState({ database: "checking", aiConfigured: false });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  const loadTasks = useCallback(async (signal) => {
+  const loadPrompts = useCallback(async (signal) => {
     setLoading(true);
     try {
-      const result = await tasksApi.list({ status: filter, q: search.trim(), signal });
-      setTasks(result.data);
+      const result = await promptsApi.list({ category, q: search.trim(), favorites: favoritesOnly, signal });
+      setPrompts(result.data);
       setError("");
     } catch (loadError) {
       if (loadError.name !== "AbortError") setError(loadError.message);
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [filter, search]);
+  }, [category, favoritesOnly, search]);
 
   useEffect(() => {
     const controller = new AbortController();
-    loadTasks(controller.signal);
+    loadPrompts(controller.signal);
     return () => controller.abort();
-  }, [loadTasks]);
+  }, [loadPrompts]);
 
-  const completedCount = useMemo(() => tasks.filter((task) => task.status === "done").length, [tasks]);
-  const openCount = tasks.length - completedCount;
+  useEffect(() => {
+    promptsApi.health()
+      .then(setService)
+      .catch(() => setService({ database: "unavailable", aiConfigured: false }));
+  }, []);
 
-  function changeField(event) {
+  const selectedPrompt = prompts.find((prompt) => prompt._id === selectedId);
+  const variablesInPrompt = useMemo(() => extractVariables(form.content), [form.content]);
+  const preview = useMemo(
+    () => form.content.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (placeholder, key) =>
+      variables[key]?.trim() ? variables[key] : placeholder
+    ),
+    [form.content, variables]
+  );
+
+  function updateField(event) {
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
+    setNotice("");
   }
 
-  async function submitTask(event) {
+  function startNewPrompt() {
+    setSelectedId(null);
+    setForm(blankPrompt);
+    setVariables({});
+    setImprovementGoal("");
+    setError("");
+    setNotice("");
+  }
+
+  function selectPrompt(prompt) {
+    setSelectedId(prompt._id);
+    setForm(toForm(prompt));
+    setVariables({});
+    setImprovementGoal("");
+    setError("");
+    setNotice("");
+  }
+
+  async function savePrompt(event) {
     event.preventDefault();
     setSaving(true);
     setError("");
+    setNotice("");
     const payload = {
       ...form,
       title: form.title.trim(),
       description: form.description.trim(),
-      dueDate: form.dueDate || null
+      tags: form.tags.split(",").map((tag) => tag.trim()).filter(Boolean)
     };
 
     try {
-      if (editingId) {
-        await tasksApi.update(editingId, payload);
-      } else {
-        await tasksApi.create(payload);
-      }
-      setForm(emptyForm);
-      setEditingId(null);
-      await loadTasks();
+      const result = selectedId
+        ? await promptsApi.update(selectedId, payload)
+        : await promptsApi.create(payload);
+      setSelectedId(result.data._id);
+      setForm(toForm(result.data));
+      setNotice("Prompt saved to your pantry.");
+      await loadPrompts();
     } catch (saveError) {
       setError(saveError.message);
     } finally {
@@ -94,215 +119,262 @@ function App() {
     }
   }
 
-  function startEditing(task) {
-    setEditingId(task._id);
-    setForm({
-      title: task.title,
-      description: task.description || "",
-      priority: task.priority,
-      status: task.status,
-      dueDate: task.dueDate ? task.dueDate.slice(0, 10) : ""
-    });
-    document.getElementById("task-title")?.focus();
-  }
-
-  function cancelEditing() {
-    setEditingId(null);
-    setForm(emptyForm);
-  }
-
-  async function toggleTask(task) {
-    const status = task.status === "done" ? "todo" : "done";
+  async function toggleFavorite(prompt) {
     try {
-      await tasksApi.update(task._id, { status });
-      await loadTasks();
+      await promptsApi.update(prompt._id, { favorite: !prompt.favorite });
+      await loadPrompts();
     } catch (updateError) {
       setError(updateError.message);
     }
   }
 
-  async function deleteTask(task) {
+  async function deletePrompt(prompt) {
+    if (!window.confirm(`Delete “${prompt.title}”? This cannot be undone.`)) return;
     try {
-      await tasksApi.remove(task._id);
-      if (editingId === task._id) cancelEditing();
-      await loadTasks();
+      await promptsApi.remove(prompt._id);
+      if (selectedId === prompt._id) startNewPrompt();
+      await loadPrompts();
+      setNotice("Prompt deleted.");
     } catch (deleteError) {
       setError(deleteError.message);
+    }
+  }
+
+  async function improvePrompt() {
+    setOptimizing(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await promptsApi.optimize(form.content, improvementGoal);
+      setForm((current) => ({ ...current, content: result.data.content }));
+      setNotice("Gemini suggested a rewrite. Review it, then save your prompt if you want to keep it.");
+    } catch (optimizeError) {
+      setError(optimizeError.message);
+    } finally {
+      setOptimizing(false);
+    }
+  }
+
+  async function copyPreview() {
+    try {
+      await navigator.clipboard.writeText(preview);
+      setNotice("Filled prompt copied to clipboard.");
+    } catch {
+      setError("Clipboard access was blocked. Select and copy the preview manually.");
     }
   }
 
   return (
     <main className="app-shell">
       <header className="topbar">
-        <a className="brand" href="/" aria-label="Daymark home">
-          <span className="brand-mark" aria-hidden="true">d</span>
-          <span>daymark</span>
+        <a className="brand" href="/" aria-label="Prompt Pantry home">
+          <span className="brand-mark" aria-hidden="true">p</span>
+          <span>prompt pantry</span>
         </a>
-        <div className="topbar-note"><span className="live-dot" /> Your space to focus</div>
+        <div className="topbar-status">
+          <span className={`connection-dot ${service.database === "connected" ? "connected" : ""}`} />
+          {service.database === "connected" ? "Pantry synced" : "Connecting to pantry"}
+          <span className="topbar-divider" />
+          <span className={`ai-pill ${service.aiConfigured ? "ai-ready" : ""}`}>
+            <span aria-hidden="true">✳</span> {service.aiConfigured ? "Gemini ready" : "Manual mode"}
+          </span>
+        </div>
       </header>
 
       <section className="intro">
-        <div className="eyebrow"><span className="eyebrow-line" /> A LITTLE MORE INTENTION</div>
-        <h1>Make room for<br /><em>what matters.</em></h1>
-        <p>A simple place to gather your thoughts and find your next step.</p>
+        <div className="eyebrow"><span className="eyebrow-line" /> A BETTER HOME FOR YOUR BEST IDEAS</div>
+        <h1>Keep your prompts<br /><em>close at hand.</em></h1>
+        <p>This is a prompt library, not a chatbot. Save reusable instructions, fill in details, and copy them to use elsewhere.</p>
       </section>
 
-      <section className="workspace" aria-label="Task planner">
-        <div className="board-heading">
-          <div>
-            <div className="section-kicker">YOUR DAY, AT A GLANCE</div>
-            <h2>Today’s focus <span className="date-stamp">{new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric" }).format(new Date())}</span></h2>
+      <section className="workspace" aria-label="Prompt Pantry workspace">
+        <aside className="library">
+          <div className="library-heading">
+            <div>
+              <div className="section-kicker">YOUR COLLECTION</div>
+              <h2>The pantry <span>{prompts.length}</span></h2>
+            </div>
+            <button className="new-button" onClick={startNewPrompt} aria-label="Create a new prompt">＋</button>
           </div>
-          <div className="stats" aria-live="polite">
-            <div><strong>{openCount}</strong><span>open</span></div>
-            <span className="stats-divider" />
-            <div><strong>{completedCount}</strong><span>done</span></div>
-          </div>
-        </div>
 
-        <div className="board-grid">
-          <section className="task-panel" aria-label="Your tasks">
-            <div className="task-toolbar">
-              <div className="filter-tabs" role="tablist" aria-label="Filter tasks">
-                {filters.map((item) => (
-                  <button
-                    className={`filter-tab ${filter === item.value ? "selected" : ""}`}
-                    key={item.value}
-                    onClick={() => setFilter(item.value)}
-                    role="tab"
-                    aria-selected={filter === item.value}
-                  >
-                    {item.label}
-                  </button>
+          <label className="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              placeholder="Search your prompts"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              aria-label="Search prompts"
+            />
+          </label>
+
+          <button
+            className={`category-link ${category === "all" && !favoritesOnly ? "active" : ""}`}
+            onClick={() => { setCategory("all"); setFavoritesOnly(false); }}
+          >
+            <span>All prompts</span><span className="category-arrow">↗</span>
+          </button>
+          <button
+            className={`category-link ${favoritesOnly ? "active" : ""}`}
+            onClick={() => setFavoritesOnly((current) => !current)}
+          >
+            <span><span className="favorite-star">★</span> Favorites</span>
+            <span className="category-arrow">↗</span>
+          </button>
+          <div className="category-label">SHELVES</div>
+          <nav className="category-list" aria-label="Filter by category">
+            {categories.map((item) => (
+              <button
+                className={`category-link ${category === item ? "active" : ""}`}
+                key={item}
+                onClick={() => { setCategory(item); setFavoritesOnly(false); }}
+              >
+                <span>{item}</span>
+                <span className="category-arrow">↗</span>
+              </button>
+            ))}
+          </nav>
+
+          <div className="library-footer">
+            <span className="library-footer-mark">✳</span>
+            <p>A good prompt is a recipe.<br />Keep the useful ones.</p>
+          </div>
+        </aside>
+
+        <section className="prompt-list" aria-label="Saved prompts">
+          <div className="list-heading">
+            <div>
+              <div className="section-kicker">{favoritesOnly ? "YOUR FAVORITES" : category === "all" ? "READY WHEN YOU ARE" : `THE ${category.toUpperCase()} SHELF`}</div>
+              <h2>{favoritesOnly ? "Worth keeping." : category === "all" ? "Your prompt library." : `${category} prompts.`}</h2>
+            </div>
+            <span className="list-count">{prompts.length} {prompts.length === 1 ? "prompt" : "prompts"}</span>
+          </div>
+          {error && <div className="error-banner" role="alert">{error}</div>}
+          <div className="prompt-cards" aria-live="polite">
+            {loading ? (
+              <div className="empty-state"><span className="spinner" /> Opening the pantry…</div>
+            ) : prompts.length === 0 ? (
+              <div className="empty-state">
+                <span className="empty-icon" aria-hidden="true">✳</span>
+                <strong>{search || category !== "all" || favoritesOnly ? "Nothing on this shelf." : "A fresh pantry."}</strong>
+                <span>{search || category !== "all" || favoritesOnly ? "Try another search or category." : "Save a prompt you want to use again."}</span>
+                <button className="empty-action" onClick={startNewPrompt}>Create your first prompt <span>↗</span></button>
+              </div>
+            ) : prompts.map((prompt) => (
+              <article className={`prompt-card ${selectedId === prompt._id ? "card-selected" : ""}`} key={prompt._id}>
+                <div className="prompt-card-top">
+                  <span className={`category-chip chip-${prompt.category.toLowerCase()}`}>{prompt.category}</span>
+                  <div className="card-actions">
+                    <button className={`card-icon ${prompt.favorite ? "is-favorite" : ""}`} onClick={() => toggleFavorite(prompt)} aria-label={prompt.favorite ? `Remove ${prompt.title} from favorites` : `Add ${prompt.title} to favorites`}>★</button>
+                    <button className="card-icon delete-icon" onClick={() => deletePrompt(prompt)} aria-label={`Delete ${prompt.title}`}>×</button>
+                  </div>
+                </div>
+                <button className="prompt-card-open" onClick={() => selectPrompt(prompt)}>
+                  <strong>{prompt.title}</strong>
+                  <span>{prompt.description || prompt.content.slice(0, 100)}</span>
+                </button>
+                <div className="prompt-card-bottom">
+                  <div className="tag-row">{prompt.tags.slice(0, 3).map((tag) => <span className="tag" key={tag}>{tag}</span>)}</div>
+                  <span>{extractVariables(prompt.content).length} variables</span>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="list-footer">{prompts.length > 0 && "Select a prompt to fill its variables and preview it."}</div>
+        </section>
+
+        <section className="editor-panel" aria-label="Prompt editor">
+          <div className="editor-heading">
+            <div>
+              <div className="section-kicker">{selectedId ? "PROMPT DETAILS" : "START WITH A GOOD IDEA"}</div>
+              <h2>{selectedId ? "Tune this recipe." : "Save a new prompt."}</h2>
+            </div>
+            {selectedPrompt && <span className="saved-badge"><span /> SAVED</span>}
+          </div>
+
+          {error && <div className="error-banner editor-error" role="alert">{error}</div>}
+          {notice && <div className="notice-banner" role="status">{notice}</div>}
+
+          <form className="editor-form" onSubmit={savePrompt}>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="prompt-title">Prompt name</label>
+                <input id="prompt-title" name="title" value={form.title} onChange={updateField} maxLength={80} placeholder="e.g. Clear technical explainer" required />
+              </div>
+              <div className="field">
+                <label htmlFor="prompt-category">Shelf</label>
+                <select id="prompt-category" name="category" value={form.category} onChange={updateField}>
+                  {categories.map((item) => <option key={item}>{item}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="prompt-description">Short note <span>optional</span></label>
+              <input id="prompt-description" name="description" value={form.description} onChange={updateField} maxLength={240} placeholder="What do you use this prompt for?" />
+            </div>
+            <div className="field">
+              <label htmlFor="prompt-content">Prompt instructions <span>Use {"{{variable}}"} for reusable parts</span></label>
+              <textarea id="prompt-content" name="content" value={form.content} onChange={updateField} maxLength={12000} placeholder={"You are an expert {{role}}. Help me with {{task}}.\n\nContext: {{context}}\n\nGive me a clear, practical answer."} rows={7} required />
+            </div>
+            <div className="field">
+              <label htmlFor="prompt-tags">Tags <span>comma separated, up to 8</span></label>
+              <input id="prompt-tags" name="tags" value={form.tags} onChange={updateField} placeholder="clear, reusable, beginner-friendly" />
+            </div>
+            <div className="ai-tools">
+              <div>
+                <label className="field-label" htmlFor="improvement-goal">Optional Gemini rewrite <span>{service.aiConfigured ? "available" : "not set up"}</span></label>
+                <input
+                  id="improvement-goal"
+                  value={improvementGoal}
+                  onChange={(event) => setImprovementGoal(event.target.value)}
+                  maxLength={300}
+                  placeholder="What should the rewrite improve?"
+                />
+              </div>
+              <button className="polish-button" type="button" onClick={improvePrompt} disabled={!service.aiConfigured || optimizing || !form.content.trim()}>
+                <span aria-hidden="true">✳</span> {optimizing ? "Rewriting…" : "Rewrite with Gemini"}
+              </button>
+            </div>
+            {!service.aiConfigured && <p className="ai-hint">Gemini is optional. Add its API key to enable prompt rewrites; the prompt library works without it.</p>}
+
+            <div className="editor-actions">
+              <button className="save-button" type="submit" disabled={saving}>
+                {saving ? "Saving…" : selectedId ? "Save changes" : "Save to pantry"} <span aria-hidden="true">↗</span>
+              </button>
+              {selectedId && <button className="text-button" type="button" onClick={startNewPrompt}>New prompt</button>}
+            </div>
+          </form>
+
+          {variablesInPrompt.length > 0 && (
+            <section className="preview-section" aria-label="Fill prompt variables">
+              <div className="preview-heading">
+                <div>
+                  <div className="section-kicker">MAKE IT YOURS</div>
+                  <h3>Fill the blanks.</h3>
+                </div>
+                <button className="copy-button" onClick={copyPreview}>Copy filled prompt <span>⧉</span></button>
+              </div>
+              <div className="variable-fields">
+                {variablesInPrompt.map((variable) => (
+                  <label className="field" key={variable}>
+                    <span>{variable}</span>
+                    <input
+                      value={variables[variable] || ""}
+                      onChange={(event) => setVariables((current) => ({ ...current, [variable]: event.target.value }))}
+                      placeholder={`Add ${variable}`}
+                    />
+                  </label>
                 ))}
               </div>
-              <label className="search-box">
-                <span aria-hidden="true">⌕</span>
-                <input
-                  type="search"
-                  placeholder="Find a task"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  aria-label="Search tasks"
-                />
-              </label>
-            </div>
-
-            {error && <div className="error-banner" role="alert">{error}</div>}
-
-            <div className="task-list" aria-live="polite">
-              {loading ? (
-                <div className="empty-state"><span className="spinner" /> Gathering your tasks…</div>
-              ) : error && tasks.length === 0 ? (
-                <div className="empty-state">
-                  <span className="empty-icon" aria-hidden="true">!</span>
-                  <strong>We couldn’t load your tasks.</strong>
-                  <span>Check your API and database connection, then try again.</span>
-                  <button className="retry-button" onClick={() => loadTasks()}>Try again</button>
-                </div>
-              ) : tasks.length === 0 ? (
-                <div className="empty-state">
-                  <span className="empty-icon" aria-hidden="true">✳</span>
-                  <strong>{search || filter !== "all" ? "Nothing here just yet" : "A fresh page."}</strong>
-                  <span>{search || filter !== "all" ? "Try another search or filter." : "Add a task when you’re ready to begin."}</span>
-                </div>
-              ) : (
-                tasks.map((task) => (
-                  <article className={`task-row ${task.status === "done" ? "is-done" : ""}`} key={task._id}>
-                    <button
-                      className={`task-check ${task.status === "done" ? "checked" : ""}`}
-                      onClick={() => toggleTask(task)}
-                      aria-label={task.status === "done" ? `Mark ${task.title} as not done` : `Mark ${task.title} as done`}
-                    >
-                      {task.status === "done" && <span aria-hidden="true">✓</span>}
-                    </button>
-                    <div className="task-copy">
-                      <h3>{task.title}</h3>
-                      {task.description && <p>{task.description}</p>}
-                      <div className="task-meta">
-                        <span className={`priority priority-${task.priority}`}>{task.priority} priority</span>
-                        {task.dueDate && (
-                          <span className={`due-date ${isOverdue(task.dueDate, task.status) ? "overdue" : ""}`}>
-                            <span aria-hidden="true">◷</span>
-                            {isOverdue(task.dueDate, task.status) ? "Overdue · " : "Due "}
-                            {formatDueDate(task.dueDate)}
-                          </span>
-                        )}
-                        {task.status === "in-progress" && <span className="in-progress-label">In progress</span>}
-                      </div>
-                    </div>
-                    <div className="task-actions">
-                      <button className="icon-button" onClick={() => startEditing(task)} aria-label={`Edit ${task.title}`}>✎</button>
-                      <button className="icon-button delete-button" onClick={() => deleteTask(task)} aria-label={`Delete ${task.title}`}>×</button>
-                    </div>
-                  </article>
-                ))
-              )}
-            </div>
-            <div className="list-footer">{tasks.length > 0 && <span>{tasks.length} {tasks.length === 1 ? "task" : "tasks"} in view</span>}</div>
-          </section>
-
-          <aside className="composer">
-            <div className="composer-top">
-              <span className="composer-icon" aria-hidden="true">{editingId ? "✎" : "＋"}</span>
-              <div className="section-kicker">{editingId ? "MAKE A CHANGE" : "GET IT OUT OF YOUR HEAD"}</div>
-            </div>
-            <h2>{editingId ? "Edit this task" : "One thing at a time."}</h2>
-            <p className="composer-hint">{editingId ? "Adjust the details and save your changes." : "Start with the next small thing."}</p>
-            <form onSubmit={submitTask}>
-              <label className="field-label" htmlFor="task-title">Task</label>
-              <input
-                id="task-title"
-                name="title"
-                value={form.title}
-                onChange={changeField}
-                placeholder="What needs your attention?"
-                maxLength={80}
-                required
-              />
-              <label className="field-label" htmlFor="task-description">A few details <span>optional</span></label>
-              <textarea
-                id="task-description"
-                name="description"
-                value={form.description}
-                onChange={changeField}
-                placeholder="Add a note to future-you"
-                maxLength={280}
-                rows={3}
-              />
-              <div className="field-row">
-                <div>
-                  <label className="field-label" htmlFor="task-priority">Priority</label>
-                  <select id="task-priority" name="priority" value={form.priority} onChange={changeField}>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="task-due-date">Due date <span>optional</span></label>
-                  <input id="task-due-date" name="dueDate" type="date" value={form.dueDate} onChange={changeField} />
-                </div>
-              </div>
-              <label className="field-label status-label" htmlFor="task-status">Progress</label>
-              <select id="task-status" name="status" value={form.status} onChange={changeField}>
-                <option value="todo">To do</option>
-                <option value="in-progress">In progress</option>
-                <option value="done">Completed</option>
-              </select>
-              <button className="submit-button" type="submit" disabled={saving}>
-                {saving ? "Saving…" : editingId ? "Save changes" : "Add to my day"}
-                {!saving && <span aria-hidden="true">↗</span>}
-              </button>
-              {editingId && <button className="cancel-button" type="button" onClick={cancelEditing}>Cancel editing</button>}
-            </form>
-          </aside>
-        </div>
+              <pre className="preview-output">{preview}</pre>
+            </section>
+          )}
+        </section>
       </section>
 
       <footer className="footer">
-        <span>Make space for the work that counts.</span>
-        <span>DAYMARK <span className="footer-dot">·</span> 01</span>
+        <span>Keep the instructions that make good work repeatable.</span>
+        <span>PROMPT PANTRY <span className="footer-dot">·</span> 01</span>
       </footer>
     </main>
   );
