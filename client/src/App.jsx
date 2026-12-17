@@ -1,3 +1,4 @@
+import React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { tasksApi } from "./api.js";
 
@@ -192,6 +193,13 @@ function App() {
             <div className="task-list" aria-live="polite">
               {loading ? (
                 <div className="empty-state"><span className="spinner" /> Gathering your tasks…</div>
+              ) : error && tasks.length === 0 ? (
+                <div className="empty-state">
+                  <span className="empty-icon" aria-hidden="true">!</span>
+                  <strong>We couldn’t load your tasks.</strong>
+                  <span>Check your API and database connection, then try again.</span>
+                  <button className="retry-button" onClick={() => loadTasks()}>Try again</button>
+                </div>
               ) : tasks.length === 0 ? (
                 <div className="empty-state">
                   <span className="empty-icon" aria-hidden="true">✳</span>

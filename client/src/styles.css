@@ -83,6 +83,8 @@ button { cursor: pointer; }
 .empty-state { min-height: 250px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 7px; color: #8c938b; font-size: 11px; }
 .empty-state strong { color: #525a52; font-size: 13px; font-weight: 600; }
 .empty-icon { margin-bottom: 3px; color: #839781; font-size: 22px; }
+.retry-button { margin-top: 5px; padding: 7px 12px; border: 1px solid #dfe6dc; border-radius: 5px; background: #fff; color: var(--green); font-size: 10px; font-weight: 600; }
+.retry-button:hover { border-color: #9aaf97; background: #f5f8f3; }
 .spinner { width: 16px; height: 16px; border: 2px solid #e4e9e2; border-top-color: var(--green); border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .error-banner { margin: 12px 20px 0; padding: 10px 12px; border: 1px solid #f0d7d1; border-radius: 6px; background: #fff4f1; color: #994c40; font-size: 11px; }
